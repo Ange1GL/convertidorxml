@@ -1,12 +1,21 @@
 # convertidorxml
 
-Convierte un `String` de Java en XML legible.
+Convierte XML en un `String` de Java, y un `String` de Java en XML legible.
 
 ## Uso
 
 1. Abre `index.html` en tu navegador (no necesita instalación ni servidor).
-2. Pega tu String y pulsa **Convertir**.
-3. Pulsa **Copiar**.
+2. Pega tu XML o tu String.
+3. Pulsa **XML → String** o **String → XML**.
+4. Pulsa **Copiar**.
+
+## XML → String
+
+Con **String en una sola línea** marcado se quitan los saltos de línea y la indentación. Sin marcar, genera un String partido con `+` que conserva el formato.
+
+Java no admite un string literal de más de 65.535 bytes. Para un XML más grande, léelo desde un archivo.
+
+## String → XML
 
 Puedes pegar la declaración completa (`String xml = "...";`), solo el texto entre comillas o el contenido sin comillas.
 
