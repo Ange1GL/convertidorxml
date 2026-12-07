@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8">
-<title>XML a String de Java</title>
+<title>String de Java a XML</title>
 <style>
   body { font-family: sans-serif; max-width: 900px; margin: 20px auto; padding: 0 10px; }
   textarea { width: 100%; height: 250px; box-sizing: border-box; font-family: monospace; }
@@ -11,12 +11,10 @@
 </style>
 </head>
 <body>
-  <h2>XML a String de Java</h2>
+  <h2>String de Java a XML</h2>
 
-  <label for="xml">1. Pega tu XML:</label>
-  <textarea id="xml" spellcheck="false" placeholder='<persona id="1">&#10;  <nombre>Ana</nombre>&#10;</persona>'></textarea>
-
-  <label><input type="checkbox" id="unaLinea"> Todo en una sola línea</label><br>
+  <label for="entrada">1. Pega tu String:</label>
+  <textarea id="entrada" spellcheck="false" placeholder='String xml = "<persona id=\"1\"><nombre>Ana</nombre></persona>";'></textarea>
 
   <button id="convertir">2. Convertir</button>
   <button id="copiar">3. Copiar</button>
@@ -26,47 +24,85 @@
   <textarea id="resultado" spellcheck="false" readonly></textarea>
 
 <script>
-// Convierte un texto en el contenido de un literal de Java
-function escaparJava(texto) {
-  const especiales = { '\\': '\\\\', '"': '\\"', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\b': '\\b', '\f': '\\f' };
-  return texto.replace(/[\\"\x00-\x1f]/g, c =>
-    especiales[c] || '\\' + c.charCodeAt(0).toString(8).padStart(3, '0'));
+// Convierte los escapes de Java (\" \n \t ñ ...) en los caracteres reales
+function quitarEscapes(texto) {
+  const simples = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', s: ' ', '"': '"', "'": "'", '\\': '\\' };
+  return texto.replace(/\\(u+[0-9a-fA-F]{4}|[0-3][0-7]{2}|[0-7]{1,2}|[\s\S])/g, (todo, e) => {
+    if (e[0] === 'u' && e.length > 1) return String.fromCharCode(parseInt(e.slice(-4), 16));
+    if (/^[0-7]/.test(e)) return String.fromCharCode(parseInt(e, 8));
+    return e in simples ? simples[e] : todo;
+  });
 }
 
-function aStringJava(xml, unaLinea) {
-  const lineas = xml.trim().split(/\r?\n/);
+// Acepta: String xml = "..." + "...";  o  "..."  o  solo el contenido sin comillas
+function leerString(entrada) {
+  const texto = entrada.trim();
+  const inicio = texto.match(/^(?:(?:[\w.]+\s+)*\w+\s*=\s*)?(?=")/);
+  if (!inicio) return quitarEscapes(texto);
 
-  if (unaLinea) {
-    // Quita la indentación; deja un espacio si el corte cae dentro de una etiqueta o de un texto
-    const junto = lineas.map(l => l.trim()).filter(l => l)
-      .reduce((a, l) => a + (a.endsWith('>') || l.startsWith('<') ? '' : ' ') + l, '');
-    return 'String xml = "' + escaparJava(junto) + '";';
+  const literal = /"((?:[^"\\\n]|\\.)*)"/g;
+  const codigo = texto.slice(inicio[0].length);
+  // Fuera de las comillas solo puede haber + y un ; al final
+  if (!/^[\s+]*;?\s*$/.test(codigo.replace(literal, ''))) {
+    throw new Error('No pude leer el String. Revisa las comillas y que no haya variables concatenadas.');
   }
+  return Array.from(codigo.matchAll(literal), m => quitarEscapes(m[1])).join('');
+}
 
-  const partes = lineas.map((l, i) =>
-    '"' + escaparJava(l) + (i < lineas.length - 1 ? '\\n' : '') + '"');
-  return 'String xml = ' + partes.join(' +\n    ') + ';';
+// Pone cada etiqueta en su línea con sangría, sin tocar el texto de dentro
+function indentar(xml) {
+  const partes = xml.match(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(?:"[^"]*"|'[^']*'|[^'"<>])*>|[^<]+|</g) || [];
+  const esTexto = p => p !== undefined && (p[0] !== '<' || p.startsWith('<![CDATA['));
+  const abre = p => p !== undefined && /^<[^\/!?]/.test(p) && !p.endsWith('/>');
+  const cierra = p => p !== undefined && p.startsWith('</');
+
+  // Descarta los espacios entre etiquetas, salvo los de <a> </a>
+  const utiles = partes.filter((p, i) => p.trim() || (abre(partes[i - 1]) && cierra(partes[i + 1])));
+
+  let nivel = 0;
+  let salida = '';
+  utiles.forEach((p, i) => {
+    const anterior = utiles[i - 1];
+    if (cierra(p)) nivel = Math.max(nivel - 1, 0);
+    const pegado = i === 0 || esTexto(p) || esTexto(anterior) || (abre(anterior) && cierra(p));
+    salida += (pegado ? '' : '\n' + '  '.repeat(nivel)) + p;
+    if (abre(p)) nivel++;
+  });
+  return salida;
+}
+
+function aXml(entrada) {
+  const xml = leerString(entrada).trim();
+  // Si el String ya trae saltos de línea, se respeta su formato
+  return xml.includes('\n') ? xml : indentar(xml);
 }
 
 const el = id => document.getElementById(id);
 
 el('convertir').onclick = () => {
-  const xml = el('xml').value.trim();
   el('estado').textContent = '';
   el('aviso').textContent = '';
   el('resultado').value = '';
 
-  if (!xml) {
-    el('aviso').textContent = 'Primero pega un XML.';
+  if (!el('entrada').value.trim()) {
+    el('aviso').textContent = 'Primero pega un String.';
+    return;
+  }
+
+  let xml;
+  try {
+    xml = aXml(el('entrada').value);
+  } catch (e) {
+    el('aviso').textContent = e.message;
     return;
   }
 
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   if (doc.getElementsByTagName('parsererror').length) {
-    el('aviso').textContent = 'Ojo: el XML parece tener errores (se convirtió igualmente).';
+    el('aviso').textContent = 'Ojo: el XML parece tener errores (se muestra igualmente).';
   }
 
-  el('resultado').value = aStringJava(xml, el('unaLinea').checked);
+  el('resultado').value = xml;
 };
 
 el('copiar').onclick = async () => {
