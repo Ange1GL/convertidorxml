@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>XML a clases JAXB</title>
+<style>
+  body { font-family: sans-serif; max-width: 1200px; margin: 20px auto; padding: 0 10px; }
+  textarea { width: 100%; height: 460px; box-sizing: border-box; font-family: monospace; white-space: pre; }
+  .opciones { margin: 10px 0; display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }
+  .paneles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  button { padding: 8px 16px; cursor: pointer; }
+  input[type=text] { padding: 4px; }
+  #aviso { color: #b00; white-space: pre-wrap; }
+  #notas { color: #856404; white-space: pre-wrap; }
+  @media (max-width: 800px) { .paneles { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+  <h2>XML a clases JAXB (jakarta.xml.bind)</h2>
+
+  <div class="opciones">
+    <label>Paquete: <input type="text" id="paquete" value="models.base" size="20"></label>
+    <label>Nombre de la clase raíz (opcional): <input type="text" id="nombre" size="18" placeholder="según el XML"></label>
+    <label>Tipos:
+      <select id="tipos">
+        <option value="string" selected>Todo String</option>
+        <option value="inferir">Inferir (Integer, Long, BigDecimal, Boolean)</option>
+      </select>
+    </label>
+    <label>Salida:
+      <select id="salida">
+        <option value="anidadas" selected>Clases anidadas en la raíz</option>
+        <option value="archivos">Un archivo por clase</option>
+      </select>
+    </label>
+  </div>
+
+  <div class="opciones">
+    <label><input type="checkbox" id="javadoc" checked> Javadoc</label>
+    <label><input type="checkbox" id="accesores" checked> Getters y setters</label>
+    <button id="generar">Generar</button>
+    <button id="copiar">Copiar</button>
+    <button id="ejemplo">Cargar ejemplo</button>
+    <span id="estado"></span>
+  </div>
+
+  <div id="aviso"></div>
+  <div id="notas"></div>
+
+  <div class="paneles">
+    <div>
+      <label for="entrada">XML (puede traer texto de un log antes o después):</label>
+      <textarea id="entrada" spellcheck="false" placeholder="<Raiz><Campo>valor</Campo></Raiz>"></textarea>
+    </div>
+    <div>
+      <label for="resultado">Java:</label>
+      <textarea id="resultado" spellcheck="false" readonly></textarea>
+    </div>
+  </div>
+
+<script>
+// ---------- Nombres ----------
+
+const RESERVADAS = new Set([
+  'abstract', 'assert', 'boolean', 'break', 'byte', 'case', 'catch', 'char', 'class', 'const', 'continue',
+  'default', 'do', 'double', 'else', 'enum', 'extends', 'final', 'finally', 'float', 'for', 'goto', 'if',
+  'implements', 'import', 'instanceof', 'int', 'interface', 'long', 'native', 'new', 'package', 'private',
+  'protected', 'public', 'return', 'short', 'static', 'strictfp', 'super', 'switch', 'synchronized', 'this',
+  'throw', 'throws', 'transient', 'try', 'void', 'volatile', 'while', 'true', 'false', 'null', '_',
+  'record', 'var', 'yield', 'sealed', 'permits',
+  'hashCode', 'toString', 'getClass', 'clone', 'finalize', 'notify', 'notifyAll', 'wait'
+]);
+
+// Nombres que chocan con java.lang o con los imports del código generado
+const TIPOS_RESERVADOS = new Set([
+  'String', 'Object', 'Integer', 'Long', 'Boolean', 'Number', 'Class', 'Record', 'Enum', 'Error',
+  'Exception', 'List', 'ArrayList', 'BigDecimal', 'XmlElement', 'XmlAttribute', 'XmlValue',
+  'XmlType', 'XmlRootElement', 'XmlAccessType', 'XmlAccessorType'
+]);
+
+function partes(texto) {
+  return texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^A-Za-z0-9]+/).filter(p => p);
+}
+
+// STDL_TRAN_NUMAUT -> Stdl, Tran, Numaut (las partes en mayúsculas se pasan a minúsculas)
+function normalizarParte(p) {
+  return /^[A-Z0-9]+$/.test(p) ? p.toLowerCase() : p;
+}
+
+function aPascal(texto) {
+  let r = partes(texto).map(p => { const q = normalizarParte(p); return q[0].toUpperCase() + q.slice(1); }).join('');
+  if (!r) r = 'Campo';
+  if (/^\d/.test(r)) r = 'Tipo' + r;
+  return r;
+}
+
+function aCamel(texto) {
+  let r = partes(texto).map((p, i) => {
+    const q = normalizarParte(p);
+    return i === 0 ? q[0].toLowerCase() + q.slice(1) : q[0].toUpperCase() + q.slice(1);
+  }).join('');
+  if (!r) r = 'campo';
+  if (/^\d/.test(r)) r = 'campo' + r[0].toUpperCase() + r.slice(1);
+  if (RESERVADAS.has(r)) r += 'Valor';
+  return r;
+}
+
+function cap(texto) { return texto[0].toUpperCase() + texto.slice(1); }
+
+// ---------- Leer el XML ----------
+
+// Quita el texto de log que rodea al XML
+function extraerXml(texto) {
+  let ini = texto.search(/<\?xml\b/);
+  if (ini < 0) ini = texto.search(/<[A-Za-z_]/);
+  if (ini < 0) throw new Error('No se encontró ningún elemento XML.');
+  let xml = texto.slice(ini);
+
+  const sinCabecera = xml.replace(/^<\?[\s\S]*?\?>/, '').replace(/^(\s|<!--[\s\S]*?-->)*/, '');
+  const m = /^<([A-Za-z_][\w.:-]*)/.exec(sinCabecera);
+  if (m) {
+    const cierre = '</' + m[1] + '>';
+    const fin = xml.lastIndexOf(cierre);
+    if (fin >= 0) xml = xml.slice(0, fin + cierre.length);
+  }
+  return xml;
+}
+
+function leerXml(texto) {
+  const doc = new DOMParser().parseFromString(extraerXml(texto), 'application/xml');
+  const err = doc.getElementsByTagName('parsererror')[0];
+  if (err) throw new Error('XML no válido: ' + err.textContent.trim().split('\n')[0].slice(0, 200));
+  return doc.documentElement;
+}
+
+// ---------- Estructura del XML (une todas las repeticiones de un elemento) ----------
+
+const NS_XMLNS = 'http://www.w3.org/2000/xmlns/';
+
+function nuevoNodo(el) {
+  return { local: el.localName, ns: el.namespaceURI || '', attrs: new Map(), hijos: new Map(), valores: [], texto: false, mixto: false };
+}
+
+function fusionar(nodo, el) {
+  for (const a of Array.from(el.attributes)) {
+    if (a.namespaceURI === NS_XMLNS || a.name === 'xmlns' || a.name.startsWith('xmlns:')) continue;
+    const clave = (a.namespaceURI || '') + '|' + a.localName;
+    const e = nodo.attrs.get(clave) || { local: a.localName, ns: a.namespaceURI || '', valores: [] };
+    e.valores.push(a.value);
+    nodo.attrs.set(clave, e);
+  }
+
+  const conteo = new Map();
+  let texto = '';
+  let hayHijos = false;
+  for (const n of Array.from(el.childNodes)) {
+    if (n.nodeType === 1) {
+      hayHijos = true;
+      const clave = (n.namespaceURI || '') + '|' + n.localName;
+      conteo.set(clave, (conteo.get(clave) || 0) + 1);
+      let e = nodo.hijos.get(clave);
+      if (!e) { e = { nodo: nuevoNodo(n), max: 0 }; nodo.hijos.set(clave, e); }
+      fusionar(e.nodo, n);
+    } else if (n.nodeType === 3 || n.nodeType === 4) {
+      texto += n.nodeValue;
+    }
+  }
+  // Es lista si en algún elemento padre aparece más de una vez
+  for (const [clave, c] of conteo) {
+    const e = nodo.hijos.get(clave);
+    e.max = Math.max(e.max, c);
+  }
+  if (!hayHijos) {
+    nodo.valores.push(texto.trim());
+    if (texto.trim()) nodo.texto = true;
+  } else if (texto.trim()) {
+    nodo.mixto = true;
+  }
+}
+
+function esHoja(nodo) {
+  return nodo.attrs.size === 0 && nodo.hijos.size === 0;
+}
+
+// ---------- Tipos ----------
+
+function tipoDeValores(valores, modo) {
+  const vs = valores.filter(v => v !== '');
+  if (modo !== 'inferir' || !vs.length) return 'String';
+  if (vs.every(v => /^(true|false)$/.test(v))) return 'Boolean';
+  if (vs.every(v => /^(0|-?[1-9]\d*)$/.test(v))) {
+    if (vs.every(v => v.replace('-', '').length <= 9)) return 'Integer';
+    if (vs.every(v => v.replace('-', '').length <= 18)) return 'Long';
+    return 'String';
+  }
+  if (vs.every(v => /^-?(0|[1-9]\d*)\.\d+$/.test(v))) return 'BigDecimal';
+  return 'String';
+}
+
+// ---------- Modelo de clases Java ----------
+
+function nombreUnico(ctx, base) {
+  if (TIPOS_RESERVADOS.has(base) || RESERVADAS.has(base.toLowerCase())) base += 'Dto';
+  let n = base;
+  for (let i = 2; ctx.nombres.has(n); i++) n = base + i;
+  ctx.nombres.add(n);
+  return n;
+}
+
+function primerEjemplo(valores) {
+  const v = valores.find(x => x !== '');
+  return v === undefined ? undefined : v;
+}
+
+function construirClase(nodo, ctx, padre, nombreFijo) {
+  const clase = {
+    nombre: nombreUnico(ctx, nombreFijo || aPascal(nodo.local)),
+    local: nodo.local, ns: nodo.ns, esRaiz: !padre,
+    campos: [], anidadas: []
+  };
+  ctx.clases.push(clase);
+  if (nodo.mixto) ctx.notas.add('<' + nodo.local + '> mezcla texto y elementos hijos: el texto se ignora.');
+
+  const usados = new Set();
+  const nombreCampo = base => {
+    let n = base;
+    for (let i = 2; usados.has(n); i++) n = base + i;
+    usados.add(n);
+    return n;
+  };
+
+  for (const a of nodo.attrs.values()) {
+    clase.campos.push({
+      kind: 'atributo', xml: a.local, ns: a.ns, nombre: nombreCampo(aCamel(a.local)),
+      tipo: tipoDeValores(a.valores, ctx.tipos), lista: false, ejemplo: primerEjemplo(a.valores)
+    });
+  }
+
+  if (nodo.hijos.size === 0 && nodo.attrs.size > 0 && nodo.texto) {
+    clase.campos.push({
+      kind: 'valor', xml: '', ns: '', nombre: nombreCampo('value'),
+      tipo: tipoDeValores(nodo.valores, ctx.tipos), lista: false, ejemplo: primerEjemplo(nodo.valores)
+    });
+  }
+
+  for (const e of nodo.hijos.values()) {
+    const lista = e.max > 1;
+    let tipo, ejemplo;
+    if (esHoja(e.nodo)) {
+      tipo = tipoDeValores(e.nodo.valores, ctx.tipos);
+      ejemplo = primerEjemplo(e.nodo.valores);
+      if (e.nodo.mixto) ctx.notas.add('<' + e.nodo.local + '> mezcla texto y elementos hijos: el texto se ignora.');
+    } else {
+      const sub = construirClase(e.nodo, ctx, clase);
+      clase.anidadas.push(sub);
+      tipo = sub.nombre;
+    }
+    clase.campos.push({
+      kind: 'elemento', xml: e.nodo.local, ns: e.nodo.ns, nombre: nombreCampo(aCamel(e.nodo.local)),
+      tipo: lista ? 'List<' + tipo + '>' : tipo, lista, ejemplo, compleja: !esHoja(e.nodo)
+    });
+  }
+  return clase;
+}
+
+// ---------- Generación de código ----------
+
+function escDoc(texto) {
+  return String(texto).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/\*\//g, '*&#47;').replace(/@/g, '&#64;').replace(/\s*\r?\n\s*/g, ' ').trim();
+}
+
+function escJava(texto) {
+  return String(texto).replace(/[\\"\x00-\x1f]/g, c =>
+    ({ '\\': '\\\\', '"': '\\"', '\n': '\\n', '\r': '\\r', '\t': '\\t' }[c] ||
+      '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
+}
+
+function sangrar(texto, n) {
+  const p = ' '.repeat(n);
+  return texto.split('\n').map(l => l ? p + l : l).join('\n');
+}
+
+function ejemploDoc(c) {
+  if (c.ejemplo === undefined) return '';
+  const v = c.ejemplo.length > 60 ? c.ejemplo.slice(0, 60) + '...' : c.ejemplo;
+  // Dentro de {@code ...} el texto va literal: solo se evita cerrar el comentario o romper las llaves
+  return ' Ejemplo: {@code ' + v.replace(/\*\//g, '* /').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim() + '}.';
+}
+
+function descripcionCampo(c) {
+  const que = c.kind === 'atributo' ? 'Atributo' : c.kind === 'valor' ? 'Texto del elemento' :
+    c.lista ? 'Elementos' : 'Elemento';
+  const nombre = c.kind === 'valor' ? '' : ' {@code ' + (c.kind === 'atributo' ? '' : '<') + escDoc(c.xml) +
+    (c.kind === 'atributo' ? '' : '>') + '}';
+  return que + nombre + '.' + ejemploDoc(c);
+}
+
+function atributosAnot(pares) {
+  return pares.filter(p => p).join(', ');
+}
+
+function anotacionCampo(c) {
+  const ns = c.ns ? 'namespace = "' + escJava(c.ns) + '"' : '';
+  if (c.kind === 'valor') return '@XmlValue';
+  const nombre = 'name = "' + escJava(c.xml) + '"';
+  return (c.kind === 'atributo' ? '@XmlAttribute' : '@XmlElement') + '(' + atributosAnot([nombre, ns]) + ')';
+}
+
+function renderAccesores(c) {
+  const T = cap(c.nombre);
+  const L = [];
+  const esBool = c.tipo === 'Boolean';
+  if (c.lista) {
+    L.push('/**', ' * Devuelve la lista de ' + (c.kind === 'elemento' ? '{@code <' + escDoc(c.xml) + '>}' : c.nombre) +
+      '; se crea vacía si aún no existe.', ' *', ' * @return la lista de ' + c.nombre, ' */',
+    'public ' + c.tipo + ' get' + T + '() {',
+    '    if (' + c.nombre + ' == null) {', '        ' + c.nombre + ' = new ArrayList<>();', '    }',
+    '    return ' + c.nombre + ';', '}');
+    return L;
+  }
+  L.push('/**', ' * @return ' + c.nombre, ' */',
+    'public ' + c.tipo + ' ' + (esBool ? 'is' : 'get') + T + '() {', '    return ' + c.nombre + ';', '}', '',
+    '/**', ' * @param ' + c.nombre + ' el nuevo valor de ' + c.nombre, ' */',
+    'public void set' + T + '(' + c.tipo + ' ' + c.nombre + ') {', '    this.' + c.nombre + ' = ' + c.nombre + ';', '}');
+  return L;
+}
+
+function renderClase(clase, opc, anidar) {
+  const L = [];
+  const elementos = clase.campos.filter(c => c.kind === 'elemento');
+  const tieneValor = clase.campos.some(c => c.kind === 'valor');
+
+  if (opc.javadoc) {
+    L.push('/**', ' * Representa el elemento XML {@code <' + escDoc(clase.local) + '>}.', ' */');
+  }
+  const ns = clase.ns ? 'namespace = "' + escJava(clase.ns) + '"' : '';
+  if (clase.esRaiz) {
+    L.push('@XmlRootElement(' + atributosAnot(['name = "' + escJava(clase.local) + '"', ns]) + ')');
+  }
+  L.push('@XmlAccessorType(XmlAccessType.FIELD)');
+  if (elementos.length && !tieneValor) {
+    L.push('@XmlType(' + atributosAnot(['name = ""', ns]) + ', propOrder = {',
+      elementos.map(c => '        "' + c.nombre + '"').join(',\n'), '})');
+  } else {
+    L.push('@XmlType(' + atributosAnot(['name = ""', ns]) + ')');
+  }
+  L.push('public ' + (clase.esRaiz || !anidar ? '' : 'static ') + 'class ' + clase.nombre + ' {', '');
+
+  for (const c of clase.campos) {
+    if (opc.javadoc) L.push('    /** ' + descripcionCampo(c) + ' */');
+    L.push('    ' + anotacionCampo(c));
+    L.push('    private ' + c.tipo + ' ' + c.nombre + ';', '');
+  }
+
+  if (opc.accesores) {
+    for (const c of clase.campos) L.push(sangrar(renderAccesores(c).join('\n'), 4), '');
+  }
+
+  if (anidar) {
+    for (const h of clase.anidadas) L.push(sangrar(renderClase(h, opc, true), 4), '');
+  }
+
+  while (L.length && L[L.length - 1] === '') L.pop();
+  L.push('}');
+  return L.join('\n');
+}
+
+function soloCodigo(texto) {
+  return texto.replace(/\/\*[\s\S]*?\*\//g, '').replace(/"(?:\\.|[^"\\])*"/g, '""');
+}
+
+function importsDe(texto) {
+  const c = soloCodigo(texto);
+  const r = [];
+  const anot = ['XmlAccessType', 'XmlAccessorType', 'XmlAttribute', 'XmlElement', 'XmlRootElement', 'XmlType', 'XmlValue'];
+  for (const a of anot) if (new RegExp('\\b' + a + '\\b').test(c)) r.push('jakarta.xml.bind.annotation.' + a);
+  if (/\bBigDecimal\b/.test(c)) r.push('java.math.BigDecimal');
+  if (/\bArrayList\b/.test(c)) r.push('java.util.ArrayList');
+  if (/\bList</.test(c)) r.push('java.util.List');
+  return r.map(i => 'import ' + i + ';').join('\n');
+}
+
+function encabezado(paquete, cuerpo) {
+  const p = [];
+  if (paquete) p.push('package ' + paquete + ';');
+  const imp = importsDe(cuerpo);
+  if (imp) p.push(imp);
+  return p.length ? p.join('\n\n') + '\n\n' : '';
+}
+
+function generar(texto, opc) {
+  const raiz = leerXml(texto);
+  const nodo = nuevoNodo(raiz);
+  fusionar(nodo, raiz);
+
+  const ctx = { clases: [], nombres: new Set(), notas: new Set(), tipos: opc.tipos };
+  const nombreRaiz = opc.nombre ? aPascal(opc.nombre) : null;
+  construirClase(nodo, ctx, null, nombreRaiz);
+
+  let salida;
+  if (opc.salida === 'archivos') {
+    salida = ctx.clases.map(c => {
+      const cuerpo = renderClase(c, opc, false);
+      return '// ===== ' + c.nombre + '.java =====\n' + encabezado(opc.paquete, cuerpo) + cuerpo + '\n';
+    }).join('\n');
+  } else {
+    const cuerpo = renderClase(ctx.clases[0], opc, true);
+    salida = encabezado(opc.paquete, cuerpo) + cuerpo + '\n';
+  }
+  return { codigo: salida, notas: [...ctx.notas] };
+}
+
+// ---------- Interfaz ----------
+
+const EJEMPLO = `2026-01-15T10:30:00.123-06:00|Proxy|Response|host-01|
+<?xml version="1.0" encoding="UTF-8"?>
+<RespuestaPedido version="2.1">
+    <NUM_PEDIDO>100234</NUM_PEDIDO>
+    <FEC_PEDIDO>260115</FEC_PEDIDO>
+    <MONTO_TOTAL>1520.75</MONTO_TOTAL>
+    <ESTATUS>1</ESTATUS>
+    <OBSERVACIONES>   </OBSERVACIONES>
+    <Cliente tipo="PF">
+        <NOMBRE>Ana Pérez</NOMBRE>
+        <CORREO>ana@ejemplo.com</CORREO>
+    </Cliente>
+    <Articulos>
+        <Articulo sku="A-1">
+            <DESCRIPCION>Cuaderno</DESCRIPCION>
+            <PRECIO>25.50</PRECIO>
+        </Articulo>
+        <Articulo sku="B-2">
+            <DESCRIPCION>Lápiz</DESCRIPCION>
+            <PRECIO>5.00</PRECIO>
+            <NOTA>Caja de 12</NOTA>
+        </Articulo>
+    </Articulos>
+    <Etiquetas>
+        <Etiqueta>urgente</Etiqueta>
+        <Etiqueta>regalo</Etiqueta>
+    </Etiquetas>
+    <Total moneda="MXN">1520.75</Total>
+</RespuestaPedido>
+2026-01-15T10:30:00.200-06:00|Proxy|fin
+`;
+
+function actualizar() {
+  const aviso = document.getElementById('aviso');
+  const notas = document.getElementById('notas');
+  const resultado = document.getElementById('resultado');
+  aviso.textContent = '';
+  notas.textContent = '';
+  document.getElementById('estado').textContent = '';
+
+  const texto = document.getElementById('entrada').value;
+  if (!texto.trim()) { resultado.value = ''; return; }
+  try {
+    const r = generar(texto, {
+      paquete: document.getElementById('paquete').value.trim(),
+      nombre: document.getElementById('nombre').value.trim(),
+      tipos: document.getElementById('tipos').value,
+      salida: document.getElementById('salida').value,
+      javadoc: document.getElementById('javadoc').checked,
+      accesores: document.getElementById('accesores').checked
+    });
+    resultado.value = r.codigo;
+    notas.textContent = r.notas.join('\n');
+  } catch (e) {
+    resultado.value = '';
+    aviso.textContent = 'Error: ' + e.message;
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.getElementById('generar').onclick = actualizar;
+  for (const id of ['entrada', 'paquete', 'nombre', 'tipos', 'salida', 'javadoc', 'accesores']) {
+    document.getElementById(id).addEventListener('input', actualizar);
+  }
+  document.getElementById('ejemplo').onclick = () => {
+    document.getElementById('entrada').value = EJEMPLO;
+    actualizar();
+  };
+  document.getElementById('copiar').onclick = async () => {
+    const t = document.getElementById('resultado');
+    if (!t.value) return;
+    try { await navigator.clipboard.writeText(t.value); }
+    catch (e) { t.select(); document.execCommand('copy'); }
+    document.getElementById('estado').textContent = 'Copiado';
+  };
+}
+</script>
+</body>
+</html>

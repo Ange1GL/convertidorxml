@@ -6,6 +6,8 @@ Convierte XML en un `String` de Java, y un `String` de Java en XML legible.
 
 > También incluye [javadoc-plantilla](javadoc-plantilla/README.md): agrega el esqueleto de Javadoc (`@param`, `@return`, `@throws`) a un archivo Java completo.
 
+> También incluye [xml-a-jaxb](xml-a-jaxb/README.md): convierte un XML en clases Java con anotaciones `jakarta.xml.bind`.
+
 ## Uso
 
 1. Abre `index.html` en tu navegador (no necesita instalación ni servidor).
