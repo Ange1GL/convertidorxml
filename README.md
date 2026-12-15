@@ -2,6 +2,8 @@
 
 Convierte XML en un `String` de Java, y un `String` de Java en XML legible.
 
+> También incluye [json-a-records](json-a-records/README.md): convierte un spec OpenAPI 3.0 (JSON) en records de Java 21 con Javadoc.
+
 ## Uso
 
 1. Abre `index.html` en tu navegador (no necesita instalación ni servidor).

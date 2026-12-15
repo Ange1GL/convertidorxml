@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>OpenAPI a records de Java</title>
+<style>
+  body { font-family: sans-serif; max-width: 1100px; margin: 20px auto; padding: 0 10px; }
+  textarea { width: 100%; height: 360px; box-sizing: border-box; font-family: monospace; }
+  .opciones { margin: 10px 0; display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }
+  .paneles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  button { padding: 8px 16px; cursor: pointer; }
+  input[type=text] { padding: 4px; }
+  #aviso { color: #b00; white-space: pre-wrap; }
+  #notas { color: #856404; white-space: pre-wrap; }
+  @media (max-width: 800px) { .paneles { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+  <h2>OpenAPI 3.0 a records de Java 21</h2>
+
+  <div class="opciones">
+    <label>Esquema:
+      <select id="esquema"><option value="">(todos)</option></select>
+    </label>
+    <label><input type="checkbox" id="operaciones" checked> Incluir request/response en línea de <code>paths</code></label>
+    <label>Paquete: <input type="text" id="paquete" placeholder="com.empresa.dto" size="20"></label>
+  </div>
+
+  <div class="opciones">
+    <label>Tipo:
+      <select id="modo">
+        <option value="record" selected>Record</option>
+        <option value="clase">Clase (POJO)</option>
+      </select>
+    </label>
+    <label>Salida:
+      <select id="salida">
+        <option value="bloque" selected>Un solo bloque</option>
+        <option value="anidado">Objetos en línea anidados</option>
+        <option value="archivos">Un archivo por tipo</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="jackson" checked> @JsonProperty cuando el nombre cambie</label>
+    <label>Nombre raíz (solo si pegas un JSON simple): <input type="text" id="nombre" value="Respuesta" size="14"></label>
+  </div>
+
+  <div class="opciones">
+    <button id="generar">Generar</button>
+    <button id="copiar">Copiar</button>
+    <button id="ejemplo">Cargar ejemplo</button>
+    <span id="estado"></span>
+  </div>
+
+  <div id="aviso"></div>
+  <div id="notas"></div>
+
+  <div class="paneles">
+    <div>
+      <label for="entrada">Spec OpenAPI 3.0 en JSON (o un JSON simple):</label>
+      <textarea id="entrada" spellcheck="false" placeholder='{"openapi": "3.0.3", "components": {"schemas": {...}}}'></textarea>
+    </div>
+    <div>
+      <label for="resultado">Java:</label>
+      <textarea id="resultado" spellcheck="false" readonly></textarea>
+    </div>
+  </div>
+
+<script>
+// ---------- Nombres ----------
+
+const RESERVADAS = new Set([
+  'abstract', 'assert', 'boolean', 'break', 'byte', 'case', 'catch', 'char', 'class', 'const', 'continue',
+  'default', 'do', 'double', 'else', 'enum', 'extends', 'final', 'finally', 'float', 'for', 'goto', 'if',
+  'implements', 'import', 'instanceof', 'int', 'interface', 'long', 'native', 'new', 'package', 'private',
+  'protected', 'public', 'return', 'short', 'static', 'strictfp', 'super', 'switch', 'synchronized', 'this',
+  'throw', 'throws', 'transient', 'try', 'void', 'volatile', 'while', 'true', 'false', 'null', '_',
+  // palabras contextuales que no pueden ser nombre de componente o de tipo
+  'record', 'var', 'yield', 'sealed', 'permits',
+  // métodos de Object que un record no admite como componente
+  'hashCode', 'toString', 'getClass', 'clone', 'finalize', 'notify', 'notifyAll', 'wait'
+]);
+
+// Tipos que no deben usarse como nombre de un tipo generado (chocan con java.lang o con los imports)
+const TIPOS_RESERVADOS = new Set([
+  'String', 'Object', 'Integer', 'Long', 'Float', 'Double', 'Boolean', 'Number', 'Void', 'Class', 'Record',
+  'Enum', 'Error', 'Exception', 'Override', 'JsonProperty', 'List', 'Set', 'Map', 'Objects', 'UUID',
+  'LocalDate', 'OffsetDateTime', 'BigDecimal'
+]);
+
+function partes(texto) {
+  return texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .split(/[^A-Za-z0-9]+/).filter(p => p);
+}
+
+function aPascal(texto) {
+  let r = partes(texto).map(s => s[0].toUpperCase() + s.slice(1)).join('');
+  if (!r) r = 'Campo';
+  if (/^\d/.test(r)) r = 'Tipo' + r;
+  return r;
+}
+
+function aCamel(texto) {
+  const p = partes(texto);
+  let r = p.map((s, i) => {
+    if (i > 0) return s[0].toUpperCase() + s.slice(1);
+    return /^[A-Z0-9]+$/.test(s) ? s.toLowerCase() : s[0].toLowerCase() + s.slice(1);
+  }).join('');
+  if (!r) r = 'campo';
+  if (/^\d/.test(r)) r = 'campo' + r[0].toUpperCase() + r.slice(1);
+  if (RESERVADAS.has(r)) r += 'Valor';
+  return r;
+}
+
+// "items" -> "Item", "categories" -> "Category"
+function singular(clave) {
+  const p = aPascal(clave);
+  if (/ies$/.test(p) && p.length > 3) return p.slice(0, -3) + 'y';
+  if (/s$/.test(p) && !/ss$/.test(p) && p.length > 1) return p.slice(0, -1);
+  return p;
+}
+
+function nombreConstante(valor) {
+  let r = valor.replace(/([a-z0-9])([A-Z])/g, '$1_$2').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').toUpperCase();
+  if (!r) r = 'VALOR';
+  if (/^\d/.test(r)) r = 'VALOR_' + r;
+  return r;
+}
+
+// ---------- Contexto y referencias ----------
+
+function crearContexto(doc) {
+  return { doc, tipos: [], nombres: new Set(), notas: new Set(), refs: new Map(), inline: new Map(), anidado: false };
+}
+
+function resolverRef(ref, ctx) {
+  if (!ref.startsWith('#/')) throw new Error('Solo se admiten $ref internos (#/...): ' + ref);
+  let nodo = ctx.doc;
+  for (const p of ref.slice(2).split('/')) {
+    let clave = p;
+    try { clave = decodeURIComponent(p); } catch (e) { /* se deja tal cual */ }
+    clave = clave.replace(/~1/g, '/').replace(/~0/g, '~');
+    nodo = nodo && nodo[clave];
+  }
+  if (!nodo || typeof nodo !== 'object') throw new Error('No se encontró la referencia ' + ref);
+  return nodo;
+}
+
+function nombreDeRef(ref) {
+  const ultimo = ref.split('/').pop();
+  try { return decodeURIComponent(ultimo).replace(/~1/g, '/').replace(/~0/g, '~'); } catch (e) { return ultimo; }
+}
+
+function nombreUnico(ctx, base) {
+  if (TIPOS_RESERVADOS.has(base) || RESERVADAS.has(base.toLowerCase())) base += 'Dto';
+  let n = base;
+  for (let i = 2; ctx.nombres.has(n); i++) n = base + i;
+  ctx.nombres.add(n);
+  return n;
+}
+
+// ---------- Esquemas OpenAPI → tipos Java ----------
+
+function tipoBase(s) {
+  return Array.isArray(s.type) ? s.type.find(t => t !== 'null') : s.type;
+}
+
+function esEnumTexto(s) {
+  const t = tipoBase(s);
+  return Array.isArray(s.enum) && s.enum.length > 0 && s.enum.every(v => typeof v === 'string') &&
+    (!t || t === 'string');
+}
+
+// Une properties y required de allOf (y de sus $ref) en un solo objeto
+function aplanar(s, ctx, vistos = new Set()) {
+  const r = { properties: {}, required: new Set(), description: s.description, origen: s };
+  for (const parte of s.allOf || []) {
+    let p = parte;
+    if (p.$ref) {
+      if (vistos.has(p.$ref)) continue;
+      vistos = new Set(vistos).add(p.$ref);
+      p = resolverRef(p.$ref, ctx);
+    }
+    const sub = aplanar(p, ctx, vistos);
+    Object.assign(r.properties, sub.properties);
+    sub.required.forEach(x => r.required.add(x));
+  }
+  Object.assign(r.properties, s.properties || {});
+  (s.required || []).forEach(x => r.required.add(x));
+  return r;
+}
+
+function tipoDeRef(ref, ctx) {
+  if (ctx.refs.has(ref)) return ctx.refs.get(ref);
+  const s = resolverRef(ref, ctx);
+  const nombre = nombreDeRef(ref);
+  const etiqueta = 'Representa el esquema "' + nombre + '".';
+
+  if (esEnumTexto(s)) return registrarEnum(s, nombre, ctx, null, ref, etiqueta);
+  if (s.properties || (s.allOf && !esAlias(s))) {
+    return registrarObjeto(aplanar(s, ctx), nombre, ctx, null, ref, etiqueta);
+  }
+  // Alias de otro tipo, arreglo, texto, etc.: no genera un tipo propio
+  ctx.refs.set(ref, 'Object');
+  const tipo = tipoDeSchema(s, nombre, ctx, null);
+  ctx.refs.set(ref, tipo);
+  return tipo;
+}
+
+function esAlias(s) {
+  return s.allOf && s.allOf.length === 1 && s.allOf[0].$ref && !s.properties;
+}
+
+// Nombre con el que se usa un tipo ya generado; si va anidado hay que calificarlo (Pet.Status)
+function nombreCalificado(t, ctx) {
+  const cadena = [];
+  for (let x = t; x; x = ctx.anidado ? x.padreTipo : null) cadena.unshift(x.nombre);
+  return cadena.join('.');
+}
+
+function tipoDeSchema(s, sugerido, ctx, padre) {
+  s = s || {};
+  if (s.$ref) return tipoDeRef(s.$ref, ctx);
+  // El mismo esquema en línea (por ejemplo, heredado con allOf) reutiliza el tipo ya generado
+  if (ctx.inline.has(s)) return nombreCalificado(ctx.inline.get(s), ctx);
+  if (s['x-nulo']) {
+    ctx.notas.add('"' + sugerido + '" es null o un arreglo vacío: no se puede inferir el tipo y queda como Object.');
+    return 'Object';
+  }
+  if (s['x-mixto']) {
+    ctx.notas.add('"' + sugerido + '" mezcla tipos distintos: queda como Object.');
+    return 'Object';
+  }
+  if (esEnumTexto(s)) return registrarEnum(s, sugerido, ctx, padre);
+  if (s.allOf) {
+    if (esAlias(s)) return tipoDeRef(s.allOf[0].$ref, ctx);
+    return registrarObjeto(aplanar(s, ctx), sugerido, ctx, padre);
+  }
+  if (s.oneOf || s.anyOf) {
+    ctx.notas.add('"' + sugerido + '" usa oneOf/anyOf: no se convierte y queda como Object.');
+    return 'Object';
+  }
+  if (s.properties) return registrarObjeto(aplanar(s, ctx), sugerido, ctx, padre);
+
+  const t = tipoBase(s);
+  switch (t) {
+    case 'string':
+      if (s.format === 'date') return 'LocalDate';
+      if (s.format === 'date-time') return 'OffsetDateTime';
+      if (s.format === 'uuid') return 'UUID';
+      if (s.format === 'binary') return 'byte[]';
+      return 'String';
+    case 'integer': return s.format === 'int64' ? 'Long' : 'Integer';
+    case 'number':
+      if (s.format === 'float') return 'Float';
+      return s.format === 'double' ? 'Double' : 'BigDecimal';
+    case 'boolean': return 'Boolean';
+    case 'array': {
+      const it = s.items || {};
+      let n = singular(sugerido);
+      if (n === aPascal(sugerido) && (it.properties || it.allOf)) n += 'Item';
+      return (s.uniqueItems ? 'Set<' : 'List<') + tipoDeSchema(it, n, ctx, padre) + '>';
+    }
+    case 'object':
+    case undefined:
+      if (t === undefined && s.additionalProperties === undefined) return 'Object';
+      {
+        const ap = s.additionalProperties;
+        if (ap && typeof ap === 'object') return 'Map<String, ' + tipoDeSchema(ap, singular(sugerido), ctx, padre) + '>';
+        return 'Map<String, Object>';
+      }
+    default:
+      return 'Object';
+  }
+}
+
+function descDe(ps, ctx) {
+  if (ps.description) return ps.description;
+  if (ps.$ref) {
+    try { return resolverRef(ps.$ref, ctx).description; } catch (e) { return undefined; }
+  }
+  return undefined;
+}
+
+function registrarObjeto(ap, sugerido, ctx, padre, ref, etiqueta) {
+  const nombre = nombreUnico(ctx, aPascal(sugerido));
+  const tipo = {
+    kind: 'objeto', nombre, desc: ap.description,
+    etiqueta: etiqueta || 'Representa el objeto "' + sugerido + '".',
+    campos: [], hijos: [], hijo: !!padre, padreTipo: padre || null
+  };
+  ctx.tipos.push(tipo);
+  if (padre) padre.hijos.push(tipo);
+  if (ref) ctx.refs.set(ref, nombre);
+  if (padre && ap.origen) ctx.inline.set(ap.origen, tipo);
+
+  const usados = new Set();
+  for (const clave of Object.keys(ap.properties)) {
+    const ps = ap.properties[clave] || {};
+    let nombreCampo = aCamel(clave);
+    const baseCampo = nombreCampo;
+    for (let n = 2; usados.has(nombreCampo); n++) nombreCampo = baseCampo + n;
+    usados.add(nombreCampo);
+
+    const tipoCampo = tipoDeSchema(ps, clave, ctx, tipo);
+    tipo.campos.push({
+      json: clave,
+      nombre: nombreCampo,
+      tipo: tipoCampo,
+      esLista: /^(List|Set)</.test(tipoCampo),
+      desc: descDe(ps, ctx),
+      requerido: ap.required.has(clave),
+      ejemplo: ['string', 'number', 'boolean'].includes(typeof ps.example) ? ps.example : undefined
+    });
+  }
+  return nombre;
+}
+
+function registrarEnum(s, sugerido, ctx, padre, ref, etiqueta) {
+  const nombre = nombreUnico(ctx, aPascal(sugerido));
+  const usados = new Set();
+  const valores = s.enum.map(v => {
+    let n = nombreConstante(v);
+    const base = n;
+    for (let i = 2; usados.has(n); i++) n = base + '_' + i;
+    usados.add(n);
+    return { json: v, nombre: n };
+  });
+  const tipo = {
+    kind: 'enum', nombre, desc: s.description,
+    etiqueta: etiqueta || 'Representa los valores de "' + sugerido + '".',
+    campos: [], hijos: [], hijo: !!padre, padreTipo: padre || null, valores
+  };
+  ctx.tipos.push(tipo);
+  if (padre) padre.hijos.push(tipo);
+  if (ref) ctx.refs.set(ref, nombre);
+  if (padre) ctx.inline.set(s, tipo);
+  return nombre;
+}
+
+// ---------- Entrada: OpenAPI y JSON simple ----------
+
+const METODOS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'];
+
+function primerEsquema(content) {
+  if (!content) return undefined;
+  const tipo = content['application/json'] ? 'application/json' : Object.keys(content)[0];
+  return tipo && content[tipo] ? content[tipo].schema : undefined;
+}
+
+// Genera el tipo de un esquema en línea (los $ref ya se generan desde components)
+function registrarEnLinea(schema, nombre, ctx, etiqueta) {
+  if (!schema || schema.$ref) return;
+  let s = schema;
+  if (tipoBase(s) === 'array' && s.items) {
+    if (s.items.$ref) return;
+    s = s.items;
+    nombre += 'Item';
+  }
+  if (s.properties || (s.allOf && !esAlias(s))) {
+    registrarObjeto(aplanar(s, ctx), nombre, ctx, null, null, etiqueta);
+  }
+}
+
+function esquemasDeOperaciones(ctx) {
+  const paths = ctx.doc.paths || {};
+  for (const ruta of Object.keys(paths)) {
+    for (const metodo of METODOS) {
+      const op = paths[ruta] && paths[ruta][metodo];
+      if (!op) continue;
+      const base = aPascal(op.operationId || metodo + ' ' + ruta);
+      const donde = metodo.toUpperCase() + ' ' + ruta;
+
+      let cuerpo = op.requestBody;
+      if (cuerpo && cuerpo.$ref) cuerpo = resolverRef(cuerpo.$ref, ctx);
+      if (cuerpo) {
+        registrarEnLinea(primerEsquema(cuerpo.content), base + 'Request', ctx,
+          'Cuerpo de la petición de ' + donde + '.');
+      }
+
+      const respuestas = [];
+      for (const codigo of Object.keys(op.responses || {})) {
+        let r = op.responses[codigo];
+        if (r && r.$ref) r = resolverRef(r.$ref, ctx);
+        const esq = r && primerEsquema(r.content);
+        if (esq && !esq.$ref) respuestas.push({ codigo, esq });
+      }
+      for (const r of respuestas) {
+        const nombre = base + 'Response' + (respuestas.length > 1 ? aPascal(r.codigo) : '');
+        registrarEnLinea(r.esq, nombre, ctx, 'Respuesta ' + r.codigo + ' de ' + donde + '.');
+      }
+    }
+  }
+}
+
+// ----- JSON simple (un ejemplo de request/response, no un spec) -----
+
+const RANGO_NUM = { Integer: 0, Long: 1, Double: 2 };
+
+function esquemaDe(v) {
+  if (v === null) return { k: 'null' };
+  if (typeof v === 'string') return { k: 'str' };
+  if (typeof v === 'boolean') return { k: 'bool' };
+  if (typeof v === 'number') {
+    if (!Number.isInteger(v)) return { k: 'num', t: 'Double' };
+    return { k: 'num', t: Math.abs(v) > 2147483647 ? 'Long' : 'Integer' };
+  }
+  if (Array.isArray(v)) {
+    return { k: 'list', el: v.map(esquemaDe).reduce(unir, { k: 'null' }) };
+  }
+  const campos = {};
+  for (const clave of Object.keys(v)) campos[clave] = esquemaDe(v[clave]);
+  return { k: 'obj', campos };
+}
+
+// Combina dos esquemas (elementos de un arreglo): une los campos de los objetos
+function unir(a, b) {
+  if (a.k === 'null') return b;
+  if (b.k === 'null') return a;
+  if (a.k !== b.k) return { k: 'any' };
+  if (a.k === 'num') return RANGO_NUM[a.t] >= RANGO_NUM[b.t] ? a : b;
+  if (a.k === 'list') return { k: 'list', el: unir(a.el, b.el) };
+  if (a.k === 'obj') {
+    const campos = { ...a.campos };
+    for (const clave of Object.keys(b.campos)) {
+      campos[clave] = clave in campos ? unir(campos[clave], b.campos[clave]) : b.campos[clave];
+    }
+    return { k: 'obj', campos };
+  }
+  return a;
+}
+
+// Convierte el esquema inferido al mismo formato que usa OpenAPI
+function aSchema(e) {
+  switch (e.k) {
+    case 'str': return { type: 'string' };
+    case 'bool': return { type: 'boolean' };
+    case 'num':
+      if (e.t === 'Integer') return { type: 'integer' };
+      return e.t === 'Long' ? { type: 'integer', format: 'int64' } : { type: 'number', format: 'double' };
+    case 'list': return { type: 'array', items: aSchema(e.el) };
+    case 'obj': {
+      const properties = {};
+      for (const clave of Object.keys(e.campos)) properties[clave] = aSchema(e.campos[clave]);
+      return { type: 'object', properties };
+    }
+    case 'null': return { 'x-nulo': true };
+    default: return { 'x-mixto': true };
+  }
+}
+
+function modeloDeJsonSimple(json, nombreRaiz) {
+  const ctx = crearContexto(json);
+  let esq = esquemaDe(json);
+  if (esq.k === 'list') {
+    ctx.notas.add('El JSON raíz es un arreglo: se genera el tipo de sus elementos con el nombre indicado.');
+    esq = esq.el;
+  }
+  if (esq.k !== 'obj') throw new Error('El JSON raíz debe ser un objeto (o un arreglo de objetos).');
+  const s = aSchema(esq);
+  registrarObjeto({ properties: s.properties, required: new Set() }, nombreRaiz, ctx, null, null,
+    'Representa el objeto JSON raíz.');
+  return ctx;
+}
+
+function modeloDeOpenApi(doc, opc) {
+  if (!/^3\./.test(doc.openapi)) throw new Error('Solo se admite OpenAPI 3.x (el documento dice "' + doc.openapi + '").');
+  const ctx = crearContexto(doc);
+  ctx.anidado = opc.salida === 'anidado';
+  const esquemas = (doc.components && doc.components.schemas) || {};
+  const nombres = opc.esquema ? [opc.esquema] : Object.keys(esquemas);
+
+  for (const n of nombres) {
+    if (!(n in esquemas)) throw new Error('No existe el esquema "' + n + '" en components.schemas.');
+    tipoDeRef('#/components/schemas/' + n.replace(/~/g, '~0').replace(/\//g, '~1'), ctx);
+  }
+  if (!opc.esquema && opc.operaciones) esquemasDeOperaciones(ctx);
+
+  if (!ctx.tipos.length) throw new Error('No se encontraron esquemas de objeto para convertir (components.schemas).');
+  return ctx;
+}
+
+function construirModelo(doc, opc) {
+  if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
+    if (doc.swagger) throw new Error('Este es un spec Swagger 2.0. Conviértelo a OpenAPI 3.0 en Swagger Editor (Edit > Convert to OpenAPI 3).');
+    if (doc.openapi) return modeloDeOpenApi(doc, opc);
+  }
+  return modeloDeJsonSimple(doc, opc.nombre);
+}
+
+// ---------- Generación de código ----------
+
+function escHtmlDoc(texto) {
+  return String(texto).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/\*\//g, '*&#47;').replace(/@/g, '&#64;').replace(/\s*\r?\n\s*/g, ' ').trim();
+}
+
+function escJava(texto) {
+  return String(texto).replace(/[\\"\x00-\x1f]/g, c =>
+    ({ '\\': '\\\\', '"': '\\"', '\n': '\\n', '\r': '\\r', '\t': '\\t' }[c] ||
+      '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
+}
+
+function conPunto(texto) {
+  return /[.!?]$/.test(texto) ? texto : texto + '.';
+}
+
+function descripcionCampo(c) {
+  let d = c.desc
+    ? conPunto(escHtmlDoc(c.desc))
+    : (c.esLista ? 'Lista del campo "' : 'Valor del campo "') + escHtmlDoc(c.json) + '".';
+  if (c.requerido) d += ' Obligatorio.';
+  if (c.ejemplo !== undefined) d += ' Ejemplo: ' + escHtmlDoc(c.ejemplo) + '.';
+  return d;
+}
+
+function descripcionTipo(t) {
+  return t.desc ? conPunto(escHtmlDoc(t.desc)) : escHtmlDoc(t.etiqueta).replace(/&quot;/g, '"');
+}
+
+function anotacion(c, opc) {
+  return opc.jackson && c.json !== c.nombre ? '@JsonProperty("' + escJava(c.json) + '")' : '';
+}
+
+function cap(texto) { return texto[0].toUpperCase() + texto.slice(1); }
+
+function sangrar(texto, n) {
+  const p = ' '.repeat(n);
+  return texto.split('\n').map(l => l ? p + l : l).join('\n');
+}
+
+function renderTipo(t, mod, anidar, opc) {
+  if (t.kind === 'enum') return renderEnum(t, mod, opc);
+  return (opc.modo === 'clase' ? renderClase : renderRecord)(t, mod, anidar, opc);
+}
+
+function renderEnum(t, mod, opc) {
+  const m = (mod || '').replace(/\bstatic\b\s*/, '').trim(); // un enum anidado ya es static
+  const L = ['/**', ' * ' + descripcionTipo(t), ' */', (m ? m + ' ' : '') + 'enum ' + t.nombre + ' {', ''];
+  t.valores.forEach((v, i) => {
+    const a = opc.jackson && v.json !== v.nombre ? '@JsonProperty("' + escJava(v.json) + '") ' : '';
+    L.push('    /** Valor "' + escHtmlDoc(v.json) + '". */');
+    L.push('    ' + a + v.nombre + (i < t.valores.length - 1 ? ',' : ''));
+    if (i < t.valores.length - 1) L.push('');
+  });
+  L.push('}');
+  return L.join('\n');
+}
+
+// Un record sin sangría base; los anidados se insertan dentro del cuerpo
+function renderRecord(t, mod, anidar, opc) {
+  const L = ['/**', ' * ' + descripcionTipo(t)];
+  if (t.campos.length) {
+    L.push(' *');
+    for (const c of t.campos) L.push(' * @param ' + c.nombre + ' ' + descripcionCampo(c));
+  }
+  L.push(' */');
+
+  const comps = t.campos.map(c => {
+    const a = anotacion(c, opc);
+    return '        ' + (a ? a + ' ' : '') + c.tipo + ' ' + c.nombre;
+  });
+  const cabecera = (mod ? mod + ' ' : '') + 'record ' + t.nombre;
+  const hijos = anidar ? t.hijos : [];
+
+  const firma = comps.length ? cabecera + '(\n' + comps.join(',\n') + '\n)' : cabecera + '()';
+  if (hijos.length) {
+    const cuerpo = hijos.map(h => sangrar(renderTipo(h, 'public', true, opc), 4)).join('\n\n');
+    L.push(firma + ' {', '', cuerpo, '}');
+  } else {
+    L.push(firma + ' {}');
+  }
+  return L.join('\n');
+}
+
+function renderClase(t, mod, anidar, opc) {
+  const L = ['/**', ' * ' + descripcionTipo(t), ' */'];
+  L.push((mod ? mod + ' ' : '') + 'class ' + t.nombre + ' {', '');
+
+  for (const c of t.campos) {
+    L.push('    /** ' + descripcionCampo(c) + ' */');
+    const a = anotacion(c, opc);
+    if (a) L.push('    ' + a);
+    L.push('    private ' + c.tipo + ' ' + c.nombre + ';', '');
+  }
+
+  L.push('    /** Crea una instancia vacía. */', '    public ' + t.nombre + '() {}', '');
+
+  for (const c of t.campos) {
+    L.push('    /**', '     * @return ' + descripcionCampo(c).replace(/\.$/, ''), '     */',
+      '    public ' + c.tipo + ' get' + cap(c.nombre) + '() {', '        return ' + c.nombre + ';', '    }', '');
+    L.push('    /**', '     * @param ' + c.nombre + ' ' + descripcionCampo(c), '     */',
+      '    public void set' + cap(c.nombre) + '(' + c.tipo + ' ' + c.nombre + ') {',
+      '        this.' + c.nombre + ' = ' + c.nombre + ';', '    }', '');
+  }
+
+  const nombres = t.campos.map(c => c.nombre);
+  const igual = nombres.length
+    ? nombres.map(n => (t.campos.find(c => c.nombre === n).tipo === 'byte[]'
+      ? 'java.util.Arrays.equals(' + n + ', otro.' + n + ')'
+      : 'Objects.equals(' + n + ', otro.' + n + ')')).join('\n                && ')
+    : 'true';
+  L.push('    @Override', '    public boolean equals(Object o) {',
+    '        if (this == o) return true;',
+    '        if (!(o instanceof ' + t.nombre + ' otro)) return false;',
+    '        return ' + igual + ';',
+    '    }', '');
+  L.push('    @Override', '    public int hashCode() {',
+    '        return Objects.hash(' + nombres.join(', ') + ');', '    }', '');
+  L.push('    @Override', '    public String toString() {',
+    '        return "' + t.nombre + '{" +' + (nombres.length ? '' : ' "}";'));
+  nombres.forEach((n, i) => {
+    L.push('                "' + (i ? ', ' : '') + n + '=" + ' + n + ' +' + (i === nombres.length - 1 ? ' "}";' : ''));
+  });
+  L.push('    }');
+
+  const hijos = anidar ? t.hijos : [];
+  for (const h of hijos) L.push('', sangrar(renderTipo(h, 'public static', true, opc), 4));
+  L.push('}');
+  return L.join('\n');
+}
+
+// Quita comentarios y textos para detectar qué clases usa realmente el código
+function soloCodigo(texto) {
+  return texto.replace(/\/\*[\s\S]*?\*\//g, '').replace(/"(?:\\.|[^"\\])*"/g, '""');
+}
+
+function importsDe(texto) {
+  const c = soloCodigo(texto);
+  const r = [];
+  if (/@JsonProperty/.test(c)) r.push('com.fasterxml.jackson.annotation.JsonProperty');
+  if (/\bBigDecimal\b/.test(c)) r.push('java.math.BigDecimal');
+  if (/\bLocalDate\b/.test(c)) r.push('java.time.LocalDate');
+  if (/\bOffsetDateTime\b/.test(c)) r.push('java.time.OffsetDateTime');
+  if (/\bList</.test(c)) r.push('java.util.List');
+  if (/\bMap</.test(c)) r.push('java.util.Map');
+  if (/\bObjects\./.test(c)) r.push('java.util.Objects');
+  if (/\bSet</.test(c)) r.push('java.util.Set');
+  if (/\bUUID\b/.test(c)) r.push('java.util.UUID');
+  return r.map(i => 'import ' + i + ';').join('\n');
+}
+
+function encabezado(paquete, cuerpo) {
+  const p = [];
+  if (paquete) p.push('package ' + paquete + ';');
+  const imp = importsDe(cuerpo);
+  if (imp) p.push(imp);
+  return p.length ? p.join('\n\n') + '\n\n' : '';
+}
+
+function generar(doc, opc) {
+  const ctx = construirModelo(doc, opc);
+  let salida;
+
+  if (opc.salida === 'archivos') {
+    salida = ctx.tipos.map(t => {
+      const cuerpo = renderTipo(t, 'public', false, opc);
+      return '// ===== ' + t.nombre + '.java =====\n' + encabezado(opc.paquete, cuerpo) + cuerpo + '\n';
+    }).join('\n');
+  } else {
+    // Un solo archivo admite un único tipo public: el primero; el resto queda con acceso de paquete
+    const anidar = opc.salida === 'anidado';
+    const lista = anidar ? ctx.tipos.filter(t => !t.hijo) : ctx.tipos;
+    const cuerpo = lista.map((t, i) => renderTipo(t, i === 0 ? 'public' : '', anidar, opc)).join('\n\n');
+    salida = encabezado(opc.paquete, cuerpo) + cuerpo + '\n';
+  }
+  return { codigo: salida, notas: [...ctx.notas] };
+}
+
+// ---------- Interfaz ----------
+
+const EJEMPLO = {
+  openapi: '3.0.3',
+  info: { title: 'Tienda de mascotas', version: '1.0.0' },
+  paths: {
+    '/pets/{id}': {
+      get: {
+        operationId: 'getPet',
+        responses: {
+          '200': {
+            description: 'Mascota encontrada',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/Pet' } } }
+          }
+        }
+      }
+    },
+    '/pets/search': {
+      post: {
+        operationId: 'searchPets',
+        requestBody: {
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['texto'],
+                properties: {
+                  texto: { type: 'string', description: 'Texto a buscar.' },
+                  limite: { type: 'integer', format: 'int32', example: 20 }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          '200': {
+            description: 'Resultados',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    total: { type: 'integer', format: 'int64' },
+                    resultados: { type: 'array', items: { $ref: '#/components/schemas/Pet' } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  components: {
+    schemas: {
+      Pet: {
+        type: 'object',
+        description: 'Una mascota de la tienda.',
+        required: ['id', 'name', 'photoUrls'],
+        properties: {
+          id: { type: 'integer', format: 'int64', example: 10 },
+          name: { type: 'string', description: 'Nombre de la mascota.', example: 'Fido' },
+          category: { $ref: '#/components/schemas/Category' },
+          photoUrls: { type: 'array', items: { type: 'string' } },
+          tags: { type: 'array', items: { $ref: '#/components/schemas/Tag' } },
+          status: { type: 'string', description: 'Estado en la tienda.', enum: ['available', 'pending', 'sold'] },
+          birth_date: { type: 'string', format: 'date' },
+          registered_at: { type: 'string', format: 'date-time' },
+          weight: { type: 'number' },
+          attributes: { type: 'object', additionalProperties: { type: 'string' } },
+          owner: {
+            type: 'object',
+            description: 'Dueño actual.',
+            properties: { name: { type: 'string' }, phone: { type: 'string', nullable: true } }
+          },
+          class: { type: 'string' }
+        }
+      },
+      Dog: {
+        description: 'Un perro: una mascota con raza.',
+        allOf: [
+          { $ref: '#/components/schemas/Pet' },
+          { type: 'object', properties: { breed: { type: 'string', description: 'Raza.' } } }
+        ]
+      },
+      Category: {
+        type: 'object',
+        description: 'Categoría de una mascota.',
+        properties: { id: { type: 'integer', format: 'int64' }, name: { type: 'string' } }
+      },
+      Tag: {
+        type: 'object',
+        properties: { id: { type: 'integer', format: 'int64' }, name: { type: 'string' } }
+      }
+    }
+  }
+};
+
+function llenarEsquemas(doc) {
+  const sel = document.getElementById('esquema');
+  const esquemas = doc && doc.openapi && doc.components && doc.components.schemas;
+  const nombres = esquemas ? Object.keys(esquemas) : [];
+  const firma = nombres.join('\n');
+  if (sel.dataset.firma === firma) return;
+  const actual = sel.value;
+  sel.dataset.firma = firma;
+  sel.innerHTML = '';
+  const todos = document.createElement('option');
+  todos.value = '';
+  todos.textContent = '(todos)';
+  sel.appendChild(todos);
+  for (const n of nombres) {
+    const o = document.createElement('option');
+    o.value = n;
+    o.textContent = n;
+    sel.appendChild(o);
+  }
+  if (nombres.includes(actual)) sel.value = actual;
+}
+
+function actualizar() {
+  const aviso = document.getElementById('aviso');
+  const notas = document.getElementById('notas');
+  const resultado = document.getElementById('resultado');
+  aviso.textContent = '';
+  notas.textContent = '';
+  document.getElementById('estado').textContent = '';
+
+  const texto = document.getElementById('entrada').value.trim();
+  if (!texto) { resultado.value = ''; llenarEsquemas(null); return; }
+
+  try {
+    const doc = JSON.parse(texto);
+    llenarEsquemas(doc);
+    const r = generar(doc, {
+      nombre: document.getElementById('nombre').value.trim() || 'Respuesta',
+      paquete: document.getElementById('paquete').value.trim(),
+      modo: document.getElementById('modo').value,
+      salida: document.getElementById('salida').value,
+      jackson: document.getElementById('jackson').checked,
+      esquema: document.getElementById('esquema').value,
+      operaciones: document.getElementById('operaciones').checked
+    });
+    resultado.value = r.codigo;
+    notas.textContent = r.notas.join('\n');
+  } catch (e) {
+    resultado.value = '';
+    aviso.textContent = 'Error: ' + e.message;
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.getElementById('generar').onclick = actualizar;
+  for (const id of ['entrada', 'nombre', 'paquete', 'modo', 'salida', 'jackson', 'esquema', 'operaciones']) {
+    document.getElementById(id).addEventListener('input', actualizar);
+  }
+  document.getElementById('ejemplo').onclick = () => {
+    document.getElementById('entrada').value = JSON.stringify(EJEMPLO, null, 2);
+    actualizar();
+  };
+  document.getElementById('copiar').onclick = async () => {
+    const t = document.getElementById('resultado');
+    if (!t.value) return;
+    try { await navigator.clipboard.writeText(t.value); }
+    catch (e) { t.select(); document.execCommand('copy'); }
+    document.getElementById('estado').textContent = 'Copiado';
+  };
+}
+</script>
+</body>
+</html>
