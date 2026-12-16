@@ -1,204 +1,122 @@
-package com.banamex.pymt.dispatcher.models.tarpago;
+Long cardNumber = tarCashIn.stdsCtaNum() != null
+        ? Long.valueOf(StringUtils.leftPad(
+                tarCashIn.stdsCtaNum(), 16, '0'))
+        : null;
  
-import java.math.BigDecimal;
+BigDecimal amount = tarCashIn.stdnTranImp() != null
+        ? tarCashIn.stdnTranImp()
+                .setScale(2, RoundingMode.HALF_EVEN)
+                .movePointRight(2)
+        : null;
  
-import jakarta.xml.bind.annotation.XmlAccessType;
-import jakarta.xml.bind.annotation.XmlAccessorType;
-import jakarta.xml.bind.annotation.XmlElement;
-import jakarta.xml.bind.annotation.XmlRootElement;
-import jakarta.xml.bind.annotation.XmlType;
+Integer capacityPercentage = tarCashIn.stdiDispIndCapac();
  
-import lombok.Data;
+String posEntryMode = null;
  
-@XmlAccessorType(XmlAccessType.FIELD)
-@XmlRootElement(name = "TAR_Disp_In")
-@XmlType(propOrder = {
-    "stdiSolNumProd",
-    "stdiSolLngCampo",
-    "stdiDispNumSuc",
-    "stdiDispNumCaja",
-    "stdiDispTipoCapt",
-    "stdiDispIndCapac",
-    "stdiCteCvePresen",
-    "stdiOprnTipoAutoriza",
-    "stdiOprnCveMonedaMe",
-    "stdiOprnCveDormant",
-    "stdiTranCvePais",
-    "stdiCtoMinLngRefn",
-    "stdiCtoMaxLnRefn",
-    "trjiSolnumProducto",
-    "stdiOpeId",
-    "stdiTranNumId",
-    "stdiTranFecSol",
-    "crelTranNumSec",
-    "tdsSolDescDato",
-    "stdsDispValVerSoft",
-    "stdsDispTipoMed",
-    "stdsispDesc",
-    "stdnTranImp",
-    "stdsTranTxtEmisor",
-    "stdsTranTipoMov",
-    "stdsCtaNum",
-    "stdsCtanumPinEnc",
-    "stdsCtaCodVerVal",
-    "aghsGarnumSol",
-    "intsOprnNumRef",
-    "intsOprnTxtConfirma",
-    "intsctoTipoFirma",
-    "cresTranDescTipo",
-    "trjsSolTipoMensaje",
-    "trjsSolDescInfCtrl",
-    "trjsDispCveMedEntrega",
-    "trjsDispIdTerminal",
-    "trjsDispDescTerminal",
-    "trjsDispCtaFecVencimiento",
-    "trjsCtaCveCvv",
-    "trjsTranImptransac",
-    "trjsTranCodCondicPos",
-    "trjsTranNumReferencia",
-    "trjsTranImpAdicional",
-    "trjsTranCodIndicaServ",
-    "stdsTknNumSeries"
-})
-@Data
-public class TarCashXmlIn {
+Integer productIdentifier = tarCashIn.stdiSolNumProd();
  
-    @XmlElement(name = "STDI_SOL_NUMPROD")
-    private Integer stdiSolNumProd;
+String signatureValue = StringUtils.leftPad(
+        tarCashIn.intsOprnTxtConfirma(), 2, ' ');
  
-    @XmlElement(name = "STDI_SOL_LNGCAMPO")
-    private Integer stdiSolLngCampo;
+String accessMediumIdentifier = StringUtils.leftPad(
+        tarCashIn.trjsDispCveMedEntrega(), 10, ' ');
  
-    @XmlElement(name = "STDI_DISP_NUMSUC")
-    private Integer stdiDispNumSuc;
+String itemDescription = StringUtils.leftPad(
+        tarCashIn.tdsSolDescDato(), 16, ' ');
  
-    @XmlElement(name = "STDI_DISP_NUMCAJA")
-    private Integer stdiDispNumCaja;
+BigDecimal currentBalanceAmount =
+        tarCashIn.trjsTranImptransac() != null
+        ? new BigDecimal(StringUtils.leftPad(
+                tarCashIn.trjsTranImptransac(), 12, '0'))
+        : null;
  
-    @XmlElement(name = "STDI_DISP_TIPOCAPT")
-    private Integer stdiDispTipoCapt;
+BigDecimal additionalCardAmount =
+        tarCashIn.trjsTranImpAdicional() != null
+        ? new BigDecimal(StringUtils.leftPad(
+                tarCashIn.trjsTranImpAdicional(), 12, '0'))
+        : null;
  
-    @XmlElement(name = "STDI_DISP_INDCAPAC")
-    private Integer stdiDispIndCapac;
+String accessConsentType = StringUtils.leftPad(
+        tarCashIn.stdsDispTipoMed(), 4, ' ');
  
-    @XmlElement(name = "STDI_CTE_CVEPRESEN")
-    private String stdiCteCvePresen;
+String requestNumber = StringUtils.leftPad(
+        tarCashIn.aghsGarnumSol(), 4, ' ');
  
-    @XmlElement(name = "STDI_OPRN_TIPOAUTORIZ")
-    private Integer stdiOprnTipoAutoriza;
+Integer countryCode = tarCashIn.stdiTranCvePais();
  
-    @XmlElement(name = "STDI_OPRN_CVEMONEDAME")
-    private Integer stdiOprnCveMonedaMe;
+Integer currencyCode = tarCashIn.stdiOprnCveMonedaMe();
  
-    @XmlElement(name = "STDI_OPRN_CVEDORMANT")
-    private Integer stdiOprnCveDormant;
+Long requestDate = tarCashIn.stdiTranFecSol() != null
+        ? Long.valueOf(tarCashIn.stdiTranFecSol())
+        : null;
  
-    @XmlElement(name = "STDI_TRAN_CVEPAIS")
-    private Integer stdiTranCvePais;
+Integer authorizationType = tarCashIn.stdiOprnTipoAutoriza();
  
-    @XmlElement(name = "STDI_CTO_MINLNGREFN")
-    private Integer stdiCtoMinLngRefn;
+String referenceNumber = StringUtils.leftPad(
+        tarCashIn.intsOprnNumRef(), 8, ' ');
  
-    @XmlElement(name = "STDI_CTO_MAXLNGREFN")
-    private Integer stdiCtoMaxLnRefn;
+Integer tagFieldLength = tarCashIn.stdiSolLngCampo();
  
-    @XmlElement(name = "TRJI_SOL_NUMPRODUCTO")
-    private Integer trjiSolnumProducto;
+String partnerSender = StringUtils.leftPad(
+        tarCashIn.stdsTranTxtEmisor(), 64, ' ');
  
-    @XmlElement(name = "STDL_OPE_ID")
-    private Integer stdiOpeId;
+String referenceId = StringUtils.leftPad(
+        tarCashIn.stdsTknNumSeries(), 8, ' ');
  
-    @XmlElement(name = "STDL_TRAN_NUMID")
-    private String stdiTranNumId;
+String dispositionIdentifier = StringUtils.leftPad(
+        tarCashIn.stdsispDesc(), 6, ' ');
  
-    @XmlElement(name = "STDL_TRAN_FECSOL")
-    private String stdiTranFecSol;
+Integer inputType = tarCashIn.stdiDispTipoCapt();
  
-    @XmlElement(name = "CREL_TRAN_NUMSEC")
-    private Long crelTranNumSec;
+String softFlag = StringUtils.leftPad(
+        tarCashIn.stdsDispValVerSoft(), 4, ' ');
  
-    @XmlElement(name = "STDS_SOL_DESCDATO")
-    private String tdsSolDescDato;
+String version = StringUtils.leftPad(
+        tarCashIn.stdsCtaCodVerVal(), 6, ' ');
  
-    @XmlElement(name = "STDS_DISP_VALVERSOFT")
-    private String stdsDispValVerSoft;
+Integer formFieldMinLength = tarCashIn.stdiCtoMinLngRefn();
  
-    @XmlElement(name = "STDS_DISP_TIPOMED")
-    private String stdsDispTipoMed;
+String signatureDetail = StringUtils.leftPad(
+        tarCashIn.intsctoTipoFirma(), 32, ' ');
  
-    @XmlElement(name = "STDS_DISP_DESC")
-    private String stdsispDesc;
+String paymentDescription = StringUtils.leftPad(
+        tarCashIn.cresTranDescTipo(), 1, ' ');
  
-    @XmlElement(name = "STDN_TRAN_IMP")
-    private BigDecimal stdnTranImp;
+Integer formFieldLength = tarCashIn.stdiCtoMaxLnRefn();
  
-    @XmlElement(name = "STDS_TRAN_TXTEMISOR")
-    private String stdsTranTxtEmisor;
+Long sequenceNumber = tarCashIn.crelTranNumSec();
  
-    @XmlElement(name = "STDS_TRAN_TIPOMOV")
-    private String stdsTranTipoMov;
- 
-    @XmlElement(name = "STDN_CTA_NUM")
-    private String stdsCtaNum;
- 
-    @XmlElement(name = "STDS_CTA_NUMPINENC")
-    private String stdsCtanumPinEnc;
- 
-    @XmlElement(name = "STDS_CTA_CODVERVAL")
-    private String stdsCtaCodVerVal;
- 
-    @XmlElement(name = "AGHS_GAR_NUMSOL")
-    private String aghsGarnumSol;
- 
-    @XmlElement(name = "INTS_OPRN_NUMREF")
-    private String intsOprnNumRef;
- 
-    @XmlElement(name = "INTS_OPRN_TXTCONFIRMA")
-    private String intsOprnTxtConfirma;
- 
-    @XmlElement(name = "INTS_CTO_TIPOFIRMA")
-    private String intsctoTipoFirma;
- 
-    @XmlElement(name = "CRES_TRAN_DESCTIPO")
-    private String cresTranDescTipo;
- 
-    @XmlElement(name = "TRJS_SOL_TIPOMENSAJE")
-    private String trjsSolTipoMensaje;
- 
-    @XmlElement(name = "TRJS_SOL_DESCINFCTRL")
-    private String trjsSolDescInfCtrl;
- 
-    @XmlElement(name = "TRJS_DISP_CVEMEDENTREGA")
-    private String trjsDispCveMedEntrega;
- 
-    @XmlElement(name = "TRJS_DISP_IDTERMINAL")
-    private String trjsDispIdTerminal;
- 
-    @XmlElement(name = "TRJS_DISP_DESCTERMINAL")
-    private String trjsDispDescTerminal;
- 
-    @XmlElement(name = "TRJS_CTA_FECVENCIMIENTO")
-    private String trjsDispCtaFecVencimiento;
- 
-    @XmlElement(name = "TRJS_CTA_CVECVV")
-    private String trjsCtaCveCvv;
- 
-    @XmlElement(name = "TRJS_TRAN_IMPTRANSAC")
-    private String trjsTranImptransac;
- 
-    @XmlElement(name = "TRJS_TRAN_CODCONDICPOS")
-    private String trjsTranCodCondicPos;
- 
-    @XmlElement(name = "TRJS_TRAN_NUMREFERENCIA")
-    private String trjsTranNumReferencia;
- 
-    @XmlElement(name = "TRJS_TRAN_IMPADICIONAL")
-    private String trjsTranImpAdicional;
- 
-    @XmlElement(name = "TRJS_TRAN_CODINDICASERV")
-    private String trjsTranCodIndicaServ;
- 
-    @XmlElement(name = "STDS_TKN_NUMSERIE")
-    private String stdsTknNumSeries;
-}
+String agentIdentifier = StringUtils.leftPad(
+        tarCashIn.stdiCteCvePresen(), 1, '0');
+PayCashLoadReq payload = new PayCashLoadReq(
+        cardNumber,
+        amount,
+        capacityPercentage,
+        posEntryMode,
+        productIdentifier,
+        signatureValue,
+        accessMediumIdentifier,
+        itemDescription,
+        currentBalanceAmount,
+        additionalCardAmount,
+        accessConsentType,
+        requestNumber,
+        countryCode,
+        currencyCode,
+        requestDate,
+        authorizationType,
+        referenceNumber,
+        tagFieldLength,
+        partnerSender,
+        referenceId,
+        dispositionIdentifier,
+        inputType,
+        softFlag,
+        version,
+        formFieldMinLength,
+        signatureDetail,
+        paymentDescription,
+        formFieldLength,
+        sequenceNumber,
+        agentIdentifier);
  
