@@ -1,122 +1,31 @@
-Long cardNumber = tarCashIn.stdsCtaNum() != null
-        ? Long.valueOf(StringUtils.leftPad(
-                tarCashIn.stdsCtaNum(), 16, '0'))
-        : null;
- 
-BigDecimal amount = tarCashIn.stdnTranImp() != null
-        ? tarCashIn.stdnTranImp()
-                .setScale(2, RoundingMode.HALF_EVEN)
-                .movePointRight(2)
-        : null;
- 
-Integer capacityPercentage = tarCashIn.stdiDispIndCapac();
- 
-String posEntryMode = null;
- 
-Integer productIdentifier = tarCashIn.stdiSolNumProd();
- 
-String signatureValue = StringUtils.leftPad(
-        tarCashIn.intsOprnTxtConfirma(), 2, ' ');
- 
-String accessMediumIdentifier = StringUtils.leftPad(
-        tarCashIn.trjsDispCveMedEntrega(), 10, ' ');
- 
-String itemDescription = StringUtils.leftPad(
-        tarCashIn.tdsSolDescDato(), 16, ' ');
- 
-BigDecimal currentBalanceAmount =
-        tarCashIn.trjsTranImptransac() != null
-        ? new BigDecimal(StringUtils.leftPad(
-                tarCashIn.trjsTranImptransac(), 12, '0'))
-        : null;
- 
-BigDecimal additionalCardAmount =
-        tarCashIn.trjsTranImpAdicional() != null
-        ? new BigDecimal(StringUtils.leftPad(
-                tarCashIn.trjsTranImpAdicional(), 12, '0'))
-        : null;
- 
-String accessConsentType = StringUtils.leftPad(
-        tarCashIn.stdsDispTipoMed(), 4, ' ');
- 
-String requestNumber = StringUtils.leftPad(
-        tarCashIn.aghsGarnumSol(), 4, ' ');
- 
-Integer countryCode = tarCashIn.stdiTranCvePais();
- 
-Integer currencyCode = tarCashIn.stdiOprnCveMonedaMe();
- 
-Long requestDate = tarCashIn.stdiTranFecSol() != null
-        ? Long.valueOf(tarCashIn.stdiTranFecSol())
-        : null;
- 
-Integer authorizationType = tarCashIn.stdiOprnTipoAutoriza();
- 
-String referenceNumber = StringUtils.leftPad(
-        tarCashIn.intsOprnNumRef(), 8, ' ');
- 
-Integer tagFieldLength = tarCashIn.stdiSolLngCampo();
- 
-String partnerSender = StringUtils.leftPad(
-        tarCashIn.stdsTranTxtEmisor(), 64, ' ');
- 
-String referenceId = StringUtils.leftPad(
-        tarCashIn.stdsTknNumSeries(), 8, ' ');
- 
-String dispositionIdentifier = StringUtils.leftPad(
-        tarCashIn.stdsispDesc(), 6, ' ');
- 
-Integer inputType = tarCashIn.stdiDispTipoCapt();
- 
-String softFlag = StringUtils.leftPad(
-        tarCashIn.stdsDispValVerSoft(), 4, ' ');
- 
-String version = StringUtils.leftPad(
-        tarCashIn.stdsCtaCodVerVal(), 6, ' ');
- 
-Integer formFieldMinLength = tarCashIn.stdiCtoMinLngRefn();
- 
-String signatureDetail = StringUtils.leftPad(
-        tarCashIn.intsctoTipoFirma(), 32, ' ');
- 
-String paymentDescription = StringUtils.leftPad(
-        tarCashIn.cresTranDescTipo(), 1, ' ');
- 
-Integer formFieldLength = tarCashIn.stdiCtoMaxLnRefn();
- 
-Long sequenceNumber = tarCashIn.crelTranNumSec();
- 
-String agentIdentifier = StringUtils.leftPad(
-        tarCashIn.stdiCteCvePresen(), 1, '0');
-PayCashLoadReq payload = new PayCashLoadReq(
-        cardNumber,
-        amount,
-        capacityPercentage,
-        posEntryMode,
-        productIdentifier,
-        signatureValue,
-        accessMediumIdentifier,
-        itemDescription,
-        currentBalanceAmount,
-        additionalCardAmount,
-        accessConsentType,
-        requestNumber,
-        countryCode,
-        currencyCode,
-        requestDate,
-        authorizationType,
-        referenceNumber,
-        tagFieldLength,
-        partnerSender,
-        referenceId,
-        dispositionIdentifier,
-        inputType,
-        softFlag,
-        version,
-        formFieldMinLength,
-        signatureDetail,
-        paymentDescription,
-        formFieldLength,
-        sequenceNumber,
-        agentIdentifier);
- 
+public static ResponseCreditPmtAmtPost build() {
+        return ResponseCreditPmtAmtPost.builder()
+            .responseMessageId(22)
+            .responseVersionNumber(15)
+            .responseTerminalId("MX")
+            .responseUserId("92020968")
+            .responseDateTime(10092026120908L)
+            .responseCode(0)
+            .responseMoreInd("N")
+            // responseFiller1 -> no viene en el XML, queda null
+            .responseReturnCode("0")
+            .responseConfNbr("YYYYYY")
+            .responseAuthCode("291651")
+            .responseReferenceNo(2628294337008705L)
+            .responseBypassDpdChk("Y")
+            .responseExitResponseCode(0)
+            .responseOaoc24ResponseCode(0)
+            .responseOaoc24ReasonCode(0)
+            // responseOaoc24ReturnMsg -> <.../> = null
+            .responseCurrBalAppp(0.0)
+            // responseCurrBalApppSign -> <.../> = null
+            .responseTotalAmtDueAppp(0.0)
+            // responseTotalAmtDueApppSign -> <.../> = null
+            .responseOtb(0.0)
+            // responseOtbSign -> <.../> = null
+            .responsePymtCrdtFlag("C")
+            .responsePrimCard("0005499490549542496")
+            .resResultDesc("17D65A209863E8CE")
+            .resCodeValidation("0010")
+            .build();
+    }
