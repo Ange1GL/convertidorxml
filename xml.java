@@ -1,31 +1,41 @@
-public static ResponseCreditPmtAmtPost build() {
-        return ResponseCreditPmtAmtPost.builder()
-            .responseMessageId(22)
-            .responseVersionNumber(15)
-            .responseTerminalId("MX")
-            .responseUserId("92020968")
-            .responseDateTime(10092026120908L)
-            .responseCode(0)
-            .responseMoreInd("N")
-            // responseFiller1 -> no viene en el XML, queda null
-            .responseReturnCode("0")
-            .responseConfNbr("YYYYYY")
-            .responseAuthCode("291651")
-            .responseReferenceNo(2628294337008705L)
-            .responseBypassDpdChk("Y")
-            .responseExitResponseCode(0)
-            .responseOaoc24ResponseCode(0)
-            .responseOaoc24ReasonCode(0)
-            // responseOaoc24ReturnMsg -> <.../> = null
-            .responseCurrBalAppp(0.0)
-            // responseCurrBalApppSign -> <.../> = null
-            .responseTotalAmtDueAppp(0.0)
-            // responseTotalAmtDueApppSign -> <.../> = null
-            .responseOtb(0.0)
-            // responseOtbSign -> <.../> = null
-            .responsePymtCrdtFlag("C")
-            .responsePrimCard("0005499490549542496")
-            .resResultDesc("17D65A209863E8CE")
-            .resCodeValidation("0010")
-            .build();
+@Component
+public class CreditPmtRoutes extends RouteBuilder {
+    @Override
+    public void configure() {
+        from("direct:creditPmtAmtPost")
+            .removeHeaders("CamelHttp*")
+            .setHeader(Exchange.HTTP_METHOD, constant("POST"))
+            .setHeader(Exchange.CONTENT_TYPE, constant("application/json"))
+            .marshal().json(JsonLibrary.Jackson)
+            .to("http://{{app.clients.service-card-info-cre.host}}"
+                + "{{app.clients.service-card-info-cre.resource.creditPmtAmtPost}}?bridgeEndpoint=true")
+            .unmarshal().json(JsonLibrary.Jackson, ResponseCredi­tEcs.class);
     }
+}
+
+
+@Service
+public class CashWithdrawalService {
+
+    private final ProducerTemplate producerTemplate;
+    private final CashwithdrawalMapper cashwithdrawalMapper;
+
+    // ...constructor...
+
+    public CashWithdrawalResponse process(RequestCreditPmtAmtPost req) {
+
+        // 1) Llamada REST: esto ejecuta la ruta de arriba
+        ResponseCreditEcs response = producerTemplate.requestBody(
+                "direct:creditPmtAmtPost",
+                new RequestCreditEcs(new CreditOperationReq(req)),   // tu envoltura de siempre
+                ResponseCreditEcs.class);
+
+        // 2) Tu lógica de negocio, igual que la tienes hoy
+        ResponseCreditPmtAmtPost result = response.operationResponse().responsecreditPmtAmtPost();
+
+        if (ConstantNumbers.INTEGER_ZERO.equals(result.responseCode())) {
+            return cashwithdrawalMapper.mapSuccessResponse(result);
+        }
+        return cashwithdrawalMapper.mapBadResponse(Constants.CODE_22, result);
+    }
+}
